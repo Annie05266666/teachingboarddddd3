@@ -1,0 +1,1819 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>教學用互動電子白板</title>
+  <!-- 引入 Tailwind CSS 用於現代化響應式排版 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 引入 FontAwesome 圖示庫 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <!-- 引入 Mozilla PDF.js (使用穩定版 3.11.174 確保單一 HTML 全域相容性) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- 引入 jsPDF 用於將文件與手寫筆跡匯出為 PDF 檔案 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    /* 停用瀏覽器預設的雙指縮放與下拉重整干擾 */
+    html, body {
+      touch-action: none;
+      overscroll-behavior: none;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    /* 自訂捲軸樣式 */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(20, 184, 166, 0.35);
+      border-radius: 9999px;
+    }
+
+    /* 畫布容器與變換過渡 */
+    #viewport {
+      touch-action: none;
+      cursor: grab;
+    }
+    #viewport.grabbing {
+      cursor: grabbing;
+    }
+    #viewport.whiteboard-active {
+      cursor: crosshair;
+    }
+    #viewport.laser-active,
+    #viewport.spotlight-active {
+      cursor: none;
+    }
+
+    /* 畫筆粗細滑桿美化 (藍綠色系) */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #ccfbf1;
+      height: 6px;
+      border-radius: 999px;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #0d9488;
+      cursor: pointer;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    }
+
+    /* 直向畫筆粗細滑桿樣式 */
+    input[type="range"].vertical-slider {
+      writing-mode: vertical-lr;
+      direction: rtl;
+      width: 6px;
+      height: 76px;
+      padding: 0;
+    }
+    input[type="range"].vertical-slider::-webkit-slider-thumb {
+      width: 16px;
+      height: 16px;
+    }
+
+    /* 右側懸浮工具列收合動畫 */
+    #toolbar-wrapper {
+      transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+    }
+    #toolbar-wrapper.collapsed {
+      transform: translate(130%, -50%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* 側邊欄滑動動畫 */
+    #library-sidebar {
+      transition: transform 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #library-sidebar.closed {
+      transform: translateX(-105%);
+    }
+  </style>
+</head>
+<body class="bg-teal-950 text-slate-800 overflow-hidden w-screen h-screen relative">
+
+  <!-- 本機教材資料庫側邊欄 (IndexedDB) -->
+  <aside id="library-sidebar" class="fixed top-0 left-0 bottom-0 z-50 w-80 max-w-[85vw] bg-white/95 backdrop-blur-xl shadow-2xl border-r border-teal-200/80 flex flex-col">
+    <!-- 側邊欄標頭 -->
+    <div class="px-4 py-3.5 border-b border-teal-100 flex items-center justify-between bg-teal-50/70">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-sm">
+          <i class="fa-solid fa-database text-xs"></i>
+        </div>
+        <div>
+          <h2 class="font-bold text-sm text-teal-950 leading-tight">本機教材資料庫</h2>
+          <p id="db-stats" class="text-[11px] text-teal-700">已儲存 0 份教材</p>
+        </div>
+      </div>
+      <button id="close-sidebar-btn" class="w-8 h-8 rounded-lg hover:bg-teal-100 text-teal-700 flex items-center justify-center transition" title="收合側邊欄">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <!-- 批次匯入與新增空白白板按鈕區 -->
+    <div class="p-3 border-b border-teal-100/70 flex gap-2">
+      <label for="file-input" class="flex-1 cursor-pointer bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-semibold text-xs py-2.5 px-3 rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm">
+        <i class="fa-solid fa-file-circle-plus"></i>
+        <span>批次匯入 PDF / 圖片</span>
+      </label>
+      <button id="new-blank-btn" class="bg-teal-50 hover:bg-teal-100 active:scale-95 text-teal-800 border border-teal-200/80 font-medium text-xs py-2.5 px-3 rounded-xl transition flex items-center justify-center gap-1" title="建立空白教學白板">
+        <i class="fa-solid fa-chalkboard"></i>
+        <span>空白頁</span>
+      </button>
+    </div>
+
+    <!-- 教材清單列表 -->
+    <div id="material-list" class="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+      <!-- 由 JavaScript 動態渲染已存教材 -->
+    </div>
+
+    <!-- 底部教材匯出提示與快捷下載 PDF 區 -->
+    <div class="p-3 bg-teal-50/70 border-t border-teal-100">
+      <button id="sidebar-export-pdf-btn" class="w-full bg-cyan-700 hover:bg-cyan-800 active:scale-95 text-white font-semibold text-xs py-2.5 px-3 rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm">
+        <i class="fa-solid fa-file-pdf"></i>
+        <span>下載完整教材與筆跡 (PDF)</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 右側直立懸浮工具列容器 (方便站立於教室螢幕旁單手切換) -->
+  <div id="toolbar-wrapper" class="fixed right-3 top-1/2 -translate-y-1/2 z-40 max-h-[94vh] overflow-y-auto">
+    <div class="bg-white/95 backdrop-blur-md shadow-2xl border border-teal-200/80 rounded-2xl p-2 flex flex-col items-center gap-2 w-[68px]">
+      
+      <!-- 區塊 1：教材庫與批次匯入 -->
+      <div class="flex flex-col items-center gap-1.5 w-full">
+        <button id="toggle-sidebar-btn" class="w-full bg-teal-50 hover:bg-teal-100 active:scale-95 text-teal-800 border border-teal-200/80 font-semibold text-[11px] py-2 px-1 rounded-xl transition flex flex-col items-center justify-center gap-1 shadow-2xs" title="開啟本機教材資料庫">
+          <i class="fa-solid fa-folder-tree text-sm text-teal-600"></i>
+          <span>教材庫</span>
+        </button>
+
+        <label for="file-input" class="w-full cursor-pointer bg-slate-50 hover:bg-teal-50 active:scale-95 text-slate-700 border border-slate-200/80 font-medium text-[11px] py-2 px-1 rounded-xl transition flex flex-col items-center justify-center gap-1 shadow-2xs" title="批次匯入 PDF 或圖片檔案至資料庫">
+          <i class="fa-solid fa-folder-open text-sm text-cyan-600"></i>
+          <span>匯入</span>
+        </label>
+        <input type="file" id="file-input" accept="application/pdf,image/*" multiple class="hidden">
+
+        <!-- 多頁 PDF 控制項 (直立排列) -->
+        <div id="pdf-controls" class="hidden flex-col items-center bg-teal-50/80 rounded-xl p-1 gap-1 border border-teal-200/70 w-full">
+          <button id="prev-page" class="w-full h-7 flex items-center justify-center rounded-lg hover:bg-white text-teal-800 disabled:opacity-40 transition" title="上一頁">
+            <i class="fa-solid fa-chevron-up text-xs"></i>
+          </button>
+          <span id="page-indicator" class="text-[11px] font-bold text-teal-900 text-center leading-tight">1/1</span>
+          <button id="next-page" class="w-full h-7 flex items-center justify-center rounded-lg hover:bg-white text-teal-800 disabled:opacity-40 transition" title="下一頁">
+            <i class="fa-solid fa-chevron-down text-xs"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="w-8 h-[1px] bg-teal-200/70"></div>
+
+      <!-- 區塊 2：雙模式切換與縮放控制 -->
+      <div class="flex flex-col items-center gap-1 bg-teal-50/70 p-1 rounded-xl border border-teal-200/70 w-full">
+        <button id="mode-doc-btn" class="w-full py-1.5 px-1 rounded-lg text-[11px] font-semibold transition flex flex-col items-center justify-center gap-0.5 bg-teal-600 text-white shadow-sm" title="文件模式：拖曳與縮放">
+          <i class="fa-solid fa-hand text-xs"></i>
+          <span>文件</span>
+        </button>
+        <button id="mode-board-btn" class="w-full py-1.5 px-1 rounded-lg text-[11px] font-semibold transition flex flex-col items-center justify-center gap-0.5 text-teal-800 hover:bg-white/80" title="白板模式：手寫批註">
+          <i class="fa-solid fa-pen-nib text-xs"></i>
+          <span>白板</span>
+        </button>
+
+        <div class="w-7 h-[1px] bg-teal-200 my-0.5"></div>
+
+        <!-- 縮放控制 -->
+        <div class="flex items-center justify-between w-full gap-0.5">
+          <button id="zoom-out-btn" class="flex-1 h-7 flex items-center justify-center rounded-lg hover:bg-white text-teal-800 transition" title="縮小">
+            <i class="fa-solid fa-minus text-[10px]"></i>
+          </button>
+          <button id="zoom-in-btn" class="flex-1 h-7 flex items-center justify-center rounded-lg hover:bg-white text-teal-800 transition" title="放大">
+            <i class="fa-solid fa-plus text-[10px]"></i>
+          </button>
+        </div>
+        <button id="zoom-reset-btn" class="w-full py-1 flex items-center justify-center rounded-lg hover:bg-white text-teal-700 text-[10px] font-semibold transition" title="重設視角與置中">
+          <span id="zoom-level">100%</span>
+        </button>
+      </div>
+
+      <div class="w-8 h-[1px] bg-teal-200/70"></div>
+
+      <!-- 區塊 3：白板畫筆工具組 (雙欄緊湊配置，方便快速點選) -->
+      <div id="drawing-tools" class="flex flex-col items-center gap-1.5 w-full">
+        <!-- 4 色實心畫筆 (2x2 網格) -->
+        <div class="grid grid-cols-2 gap-1.5 p-1">
+          <button data-tool="pen" data-color="#0f172a" class="tool-btn active w-6 h-6 rounded-full bg-slate-900 ring-2 ring-offset-1 ring-teal-500 transition transform hover:scale-110" title="黑色畫筆"></button>
+          <button data-tool="pen" data-color="#ef4444" class="tool-btn w-6 h-6 rounded-full bg-red-500 transition transform hover:scale-110" title="紅色畫筆"></button>
+          <button data-tool="pen" data-color="#0284c7" class="tool-btn w-6 h-6 rounded-full bg-sky-600 transition transform hover:scale-110" title="藍色畫筆"></button>
+          <button data-tool="pen" data-color="#0d9488" class="tool-btn w-6 h-6 rounded-full bg-teal-600 transition transform hover:scale-110" title="藍綠色畫筆"></button>
+        </div>
+
+        <!-- 4 色螢光筆 (2x2 網格：黃、粉紅、亮綠、水藍) -->
+        <div class="grid grid-cols-2 gap-1 w-full bg-slate-50/90 p-1 rounded-xl border border-slate-200/70">
+          <button data-tool="highlighter" data-color="#facc15" class="tool-btn h-7 rounded-lg bg-yellow-100 hover:bg-yellow-200 text-yellow-600 flex items-center justify-center transition border border-yellow-300" title="黃色螢光筆">
+            <i class="fa-solid fa-highlighter text-[11px]"></i>
+          </button>
+          <button data-tool="highlighter" data-color="#f472b6" class="tool-btn h-7 rounded-lg bg-pink-100 hover:bg-pink-200 text-pink-600 flex items-center justify-center transition border border-pink-300" title="粉紅色螢光筆">
+            <i class="fa-solid fa-highlighter text-[11px]"></i>
+          </button>
+          <button data-tool="highlighter" data-color="#4ade80" class="tool-btn h-7 rounded-lg bg-green-100 hover:bg-green-200 text-green-600 flex items-center justify-center transition border border-green-300" title="亮綠色螢光筆">
+            <i class="fa-solid fa-highlighter text-[11px]"></i>
+          </button>
+          <button data-tool="highlighter" data-color="#38bdf8" class="tool-btn h-7 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-600 flex items-center justify-center transition border border-sky-300" title="水藍色螢光筆">
+            <i class="fa-solid fa-highlighter text-[11px]"></i>
+          </button>
+        </div>
+
+        <!-- 橡皮擦與直向粗細調整滑桿 -->
+        <div class="flex flex-col items-center gap-1.5 w-full">
+          <button data-tool="eraser" class="tool-btn w-full h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center gap-1 transition" title="橡皮擦">
+            <i class="fa-solid fa-eraser text-xs"></i>
+            <span class="text-[11px] font-medium">橡皮擦</span>
+          </button>
+
+          <div class="flex flex-col items-center gap-2 bg-teal-50/70 px-1.5 py-2 rounded-xl border border-teal-200/70 w-full" title="上下拉動調整畫筆粗細">
+            <div class="h-4 flex items-center justify-center">
+              <span id="size-dot" class="w-2 h-2 rounded-full bg-slate-800 inline-block"></span>
+            </div>
+            <input type="range" id="brush-size" min="2" max="28" value="4" class="vertical-slider cursor-pointer">
+          </div>
+        </div>
+
+        <!-- 教學輔助：雷射筆與聚光燈 -->
+        <div class="grid grid-cols-2 gap-1 w-full">
+          <button id="laser-btn" class="h-8 rounded-xl bg-slate-100 hover:bg-rose-100 text-slate-700 flex items-center justify-center transition" title="教學雷射筆">
+            <i class="fa-solid fa-wand-magic-sparkles text-xs"></i>
+          </button>
+          <button id="spotlight-btn" class="h-8 rounded-xl bg-slate-100 hover:bg-amber-100 text-slate-700 flex items-center justify-center transition" title="聚光燈 / 遮罩聚焦">
+            <i class="fa-solid fa-lightbulb text-xs"></i>
+          </button>
+        </div>
+
+        <!-- 紅字答案自動遮罩控制 (一鍵偵測紅字產生可點擊移除方塊 / 重置方塊) -->
+        <div class="grid grid-cols-2 gap-1 w-full">
+          <button id="detect-red-btn" class="h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 flex items-center justify-center transition" title="自動偵測紅體字答案並產生點按揭曉方塊">
+            <i class="fa-solid fa-eye-slash text-xs"></i>
+          </button>
+          <button id="reset-masks-btn" class="h-8 rounded-xl bg-slate-100 hover:bg-teal-100 text-slate-700 hover:text-teal-700 flex items-center justify-center transition" title="重新蓋回本頁所有紅字答案方塊">
+            <i class="fa-solid fa-arrows-rotate text-xs"></i>
+          </button>
+        </div>
+
+        <!-- Undo 與 清除當前頁面 -->
+        <div class="grid grid-cols-2 gap-1 w-full">
+          <button id="undo-btn" class="h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition disabled:opacity-40" title="上一步 (Undo)">
+            <i class="fa-solid fa-rotate-left text-xs"></i>
+          </button>
+          <button id="clear-btn" class="h-8 rounded-xl bg-slate-100 hover:bg-red-100 hover:text-red-600 text-slate-700 flex items-center justify-center transition" title="清除當前頁面筆跡">
+            <i class="fa-solid fa-trash-can text-xs"></i>
+          </button>
+        </div>
+
+        <div class="w-8 h-[1px] bg-teal-200/70"></div>
+
+        <!-- 下載為 PDF 檔 -->
+        <button id="export-pdf-btn" class="w-full bg-cyan-700 hover:bg-cyan-800 active:scale-95 text-white text-[11px] font-semibold py-2 px-1 rounded-xl transition flex flex-col items-center justify-center gap-0.5 shadow-sm" title="將目前教材與所有頁面筆跡下載為 PDF 檔">
+          <i class="fa-solid fa-file-pdf text-sm"></i>
+          <span>存PDF</span>
+        </button>
+
+        <!-- 匯出當前畫面為 PNG -->
+        <button id="export-btn" class="w-full bg-teal-600 hover:bg-teal-700 active:scale-95 text-white text-[11px] font-semibold py-2 px-1 rounded-xl transition flex flex-col items-center justify-center gap-0.5 shadow-sm" title="匯出當前畫面為圖片 (PNG)">
+          <i class="fa-solid fa-image text-sm"></i>
+          <span>存PNG</span>
+        </button>
+
+        <!-- 收合工具列按鈕 -->
+        <button id="collapse-btn" class="w-full h-7 rounded-xl bg-teal-100/80 hover:bg-teal-200 text-teal-800 flex items-center justify-center transition" title="收合右側工具列">
+          <i class="fa-solid fa-chevron-right text-xs"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 工具列收合後的懸浮展開小按鈕 (位於右側中間偏下，方便伸手點擊) -->
+  <button id="expand-btn" class="fixed right-3 top-1/2 -translate-y-1/2 z-40 hidden bg-white/95 backdrop-blur-md hover:bg-teal-50 text-teal-900 shadow-xl border border-teal-200 px-3 py-3 rounded-2xl text-xs font-bold flex-col items-center gap-1 transition active:scale-95">
+    <i class="fa-solid fa-toolbox text-teal-600 text-base"></i>
+    <span>工具</span>
+  </button>
+
+  <!-- 狀態提示 Toast 訊息框 (取代 alert) -->
+  <div id="toast-box" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-opacity duration-300 bg-teal-950/95 text-teal-50 border border-teal-700/60 text-xs sm:text-sm px-4 py-2.5 rounded-full shadow-xl flex items-center gap-2">
+    <i id="toast-icon" class="fa-solid fa-circle-info text-cyan-400"></i>
+    <span id="toast-text">提示訊息</span>
+  </div>
+
+  <!-- 清除確認自訂對話框 (取代 confirm) -->
+  <div id="confirm-modal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-xs items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-5 border border-slate-100">
+      <div class="flex items-center gap-3 text-red-600 mb-2">
+        <div class="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+        </div>
+        <h3 id="confirm-title" class="font-bold text-base text-slate-800">清除當前頁面筆跡？</h3>
+      </div>
+      <p id="confirm-desc" class="text-sm text-slate-600 mb-5 leading-relaxed">此操作將會清空目前頁面的所有手寫批註與螢光標記，且無法復原。</p>
+      <div class="flex justify-end gap-2">
+        <button id="confirm-cancel" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">取消</button>
+        <button id="confirm-ok" class="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-700 text-white shadow-sm transition">確定執行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 重新命名自訂對話框 -->
+  <div id="rename-modal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-xs items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-5 border border-teal-100">
+      <div class="flex items-center gap-3 text-teal-600 mb-3">
+        <div class="w-10 h-10 rounded-full bg-teal-100 flex items-center justify-center">
+          <i class="fa-solid fa-pen-to-square"></i>
+        </div>
+        <h3 class="font-bold text-base text-slate-800">重新命名教材</h3>
+      </div>
+      <input type="text" id="rename-input" class="w-full px-3.5 py-2.5 text-sm border border-teal-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500 mb-4" placeholder="請輸入新的教材名稱">
+      <div class="flex justify-end gap-2">
+        <button id="rename-cancel" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">取消</button>
+        <button id="rename-ok" class="px-4 py-2 rounded-xl text-sm font-semibold bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition">儲存名稱</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主畫布視口區域 (藍綠色系深邃護眼背景) -->
+  <main id="viewport" class="w-full h-full relative overflow-hidden flex items-center justify-center bg-gradient-to-br from-teal-950 via-cyan-950 to-slate-900">
+    <!-- 背景網格裝飾 -->
+    <div class="absolute inset-0 opacity-20 pointer-events-none" style="background-image: radial-gradient(#2dd4bf 1px, transparent 1px); background-size: 24px 24px;"></div>
+
+    <!-- 可平移與縮放的圖層容器 -->
+    <div id="board-stage" class="relative shadow-2xl bg-white origin-center transition-transform duration-75 ease-out">
+      <!-- 底層：文件 / 圖片渲染圖層 -->
+      <canvas id="doc-canvas" class="block pointer-events-none"></canvas>
+      <!-- 中層：紅字答案點按揭曉遮罩圖層 -->
+      <div id="red-mask-layer" class="absolute inset-0 pointer-events-none z-10 overflow-hidden"></div>
+      <!-- 頂層：高解析度 DPR 透明手寫白板圖層 -->
+      <canvas id="draw-canvas" class="absolute inset-0 block pointer-events-none z-20"></canvas>
+    </div>
+
+    <!-- 教學輔助圖層：聚光燈遮罩 & 雷射筆特效 (覆蓋整個螢幕視口) -->
+    <canvas id="overlay-canvas" class="fixed inset-0 w-full h-full pointer-events-none z-30"></canvas>
+  </main>
+
+  <script>
+    /**
+     * ============================================================================
+     * 教學用互動電子白板核心邏輯 + IndexedDB 本機教材資料庫 + 隨身碟備份還原
+     * ============================================================================
+     */
+    (function () {
+      // 設定 PDF.js Worker
+      if (window.pdfjsLib) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      }
+
+      // DOM 元素參照
+      const viewport = document.getElementById('viewport');
+      const boardStage = document.getElementById('board-stage');
+      const docCanvas = document.getElementById('doc-canvas');
+      const redMaskLayer = document.getElementById('red-mask-layer');
+      const drawCanvas = document.getElementById('draw-canvas');
+      const overlayCanvas = document.getElementById('overlay-canvas');
+
+      const docCtx = docCanvas.getContext('2d');
+      const drawCtx = drawCanvas.getContext('2d');
+      const overlayCtx = overlayCanvas.getContext('2d');
+
+      // 側邊欄與資料庫控制元素
+      const librarySidebar = document.getElementById('library-sidebar');
+      const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
+      const closeSidebarBtn = document.getElementById('close-sidebar-btn');
+      const materialListEl = document.getElementById('material-list');
+      const dbStatsEl = document.getElementById('db-stats');
+      const newBlankBtn = document.getElementById('new-blank-btn');
+      const sidebarExportPdfBtn = document.getElementById('sidebar-export-pdf-btn');
+
+      // 工具列與控制按鈕
+      const toolbarWrapper = document.getElementById('toolbar-wrapper');
+      const collapseBtn = document.getElementById('collapse-btn');
+      const expandBtn = document.getElementById('expand-btn');
+      const fileInput = document.getElementById('file-input');
+
+      const pdfControls = document.getElementById('pdf-controls');
+      const prevPageBtn = document.getElementById('prev-page');
+      const nextPageBtn = document.getElementById('next-page');
+      const pageIndicator = document.getElementById('page-indicator');
+
+      const modeDocBtn = document.getElementById('mode-doc-btn');
+      const modeBoardBtn = document.getElementById('mode-board-btn');
+      const zoomInBtn = document.getElementById('zoom-in-btn');
+      const zoomOutBtn = document.getElementById('zoom-out-btn');
+      const zoomResetBtn = document.getElementById('zoom-reset-btn');
+      const zoomLevelText = document.getElementById('zoom-level');
+
+      const toolBtns = document.querySelectorAll('.tool-btn');
+      const brushSizeInput = document.getElementById('brush-size');
+      const sizeDot = document.getElementById('size-dot');
+      const laserBtn = document.getElementById('laser-btn');
+      const spotlightBtn = document.getElementById('spotlight-btn');
+      const detectRedBtn = document.getElementById('detect-red-btn');
+      const resetMasksBtn = document.getElementById('reset-masks-btn');
+      const undoBtn = document.getElementById('undo-btn');
+      const clearBtn = document.getElementById('clear-btn');
+      const exportPdfBtn = document.getElementById('export-pdf-btn');
+      const exportBtn = document.getElementById('export-btn');
+
+      // 對話框與提示
+      const confirmModal = document.getElementById('confirm-modal');
+      const confirmTitle = document.getElementById('confirm-title');
+      const confirmDesc = document.getElementById('confirm-desc');
+      const confirmCancel = document.getElementById('confirm-cancel');
+      const confirmOk = document.getElementById('confirm-ok');
+      let confirmCallback = null;
+
+      const renameModal = document.getElementById('rename-modal');
+      const renameInput = document.getElementById('rename-input');
+      const renameCancel = document.getElementById('rename-cancel');
+      const renameOk = document.getElementById('rename-ok');
+      let renamingMaterialId = null;
+
+      const toastBox = document.getElementById('toast-box');
+      const toastText = document.getElementById('toast-text');
+
+      // 應用程式狀態管理
+      const state = {
+        mode: 'doc', // 'doc' (文件模式) | 'board' (白板模式)
+        auxTool: 'none', // 'none' | 'laser' | 'spotlight'
+        logicalWidth: 1120,
+        logicalHeight: 680,
+        dpr: Math.min(window.devicePixelRatio || 1, 3),
+        scale: 1,
+        panX: 0,
+        panY: 0,
+        isPanning: false,
+        panStartX: 0,
+        panStartY: 0,
+        tool: 'pen',
+        color: '#0f172a',
+        size: 4,
+        isDrawing: false,
+        currentStroke: null,
+        // 目前開啟的教材 ID (對應 IndexedDB)
+        activeMaterialId: null,
+        // PDF 與多頁狀態
+        pdfDoc: null,
+        currentPage: 1,
+        totalPages: 1,
+        // 每頁獨立保存筆跡資料：{ [pageNumber]: Array<StrokeObject> }
+        pageStrokes: {},
+        // 每頁獨立保存紅字答案遮罩方塊：{ [pageNumber]: Array<{id, x, y, w, h, revealed}> }
+        pageRedMasks: {},
+        pointerPos: { x: -1000, y: -1000, active: false },
+        laserTrail: []
+      };
+
+      // 顯示訊息提示 Toast
+      let toastTimer = null;
+      function showToast(msg) {
+        toastText.textContent = msg;
+        toastBox.classList.remove('opacity-0');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastBox.classList.add('opacity-0');
+        }, 2500);
+      }
+
+      // 通用自訂確認視窗
+      function openConfirmDialog(title, desc, onConfirm) {
+        confirmTitle.textContent = title;
+        confirmDesc.textContent = desc;
+        confirmCallback = onConfirm;
+        confirmModal.classList.remove('hidden');
+        confirmModal.classList.add('flex');
+      }
+
+      confirmCancel.addEventListener('click', () => {
+        confirmModal.classList.add('hidden');
+        confirmModal.classList.remove('flex');
+        confirmCallback = null;
+      });
+
+      confirmOk.addEventListener('click', () => {
+        confirmModal.classList.add('hidden');
+        confirmModal.classList.remove('flex');
+        if (typeof confirmCallback === 'function') {
+          confirmCallback();
+        }
+        confirmCallback = null;
+      });
+
+      /**
+       * ========================================================================
+       * IndexedDB 本機教材資料庫封裝模組
+       * ========================================================================
+       */
+      const DB_NAME = 'TeachingWhiteboardDB';
+      const DB_VERSION = 1;
+      const STORE_NAME = 'materials';
+      let dbInstance = null;
+
+      function openDB() {
+        return new Promise((resolve, reject) => {
+          if (dbInstance) return resolve(dbInstance);
+          const request = indexedDB.open(DB_NAME, DB_VERSION);
+          request.onupgradeneeded = (e) => {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+              store.createIndex('updatedAt', 'updatedAt', { unique: false });
+            }
+          };
+          request.onsuccess = (e) => {
+            dbInstance = e.target.result;
+            resolve(dbInstance);
+          };
+          request.onerror = (e) => reject(e.target.error);
+        });
+      }
+
+      async function dbGetAllMaterials() {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.getAll();
+          req.onsuccess = () => {
+            const items = req.result || [];
+            // 依最後更新時間由新到舊排序
+            items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            resolve(items);
+          };
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function dbGetMaterial(id) {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(id);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function dbPutMaterial(record) {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const req = tx.objectStore(STORE_NAME).put(record);
+          req.onsuccess = () => resolve(record);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function dbDeleteMaterial(id) {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const req = tx.objectStore(STORE_NAME).delete(id);
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+        });
+      }
+      // 防抖自動儲存當前教材的筆跡與紅字遮罩資料至 IndexedDB
+      let autoSaveTimer = null;
+      function scheduleAutoSaveStrokes() {
+        if (!state.activeMaterialId) return;
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(async () => {
+          try {
+            const record = await dbGetMaterial(state.activeMaterialId);
+            if (record) {
+              record.strokes = JSON.parse(JSON.stringify(state.pageStrokes));
+              record.redMasks = JSON.parse(JSON.stringify(state.pageRedMasks));
+              record.updatedAt = Date.now();
+              await dbPutMaterial(record);
+              refreshSidebarList();
+            }
+          } catch (err) {
+            console.error('自動儲存資料失敗:', err);
+          }
+        }, 300);
+      }
+
+      /**
+       * 重新渲染左側教材資料庫清單
+       */
+      async function refreshSidebarList() {
+        try {
+          const materials = await dbGetAllMaterials();
+          dbStatsEl.textContent = `已儲存 ${materials.length} 份教材`;
+
+          if (materials.length === 0) {
+            materialListEl.innerHTML = `
+              <div class="text-center py-10 px-4 text-slate-400">
+                <i class="fa-regular fa-folder-open text-3xl mb-2 block opacity-60"></i>
+                <p class="text-xs font-medium text-slate-500">資料庫目前尚無教材</p>
+                <p class="text-[11px] mt-1">點擊上方「批次匯入」可一次加入多個 PDF 或圖片檔案</p>
+              </div>
+            `;
+            return;
+          }
+
+          materialListEl.innerHTML = '';
+          materials.forEach((item) => {
+            const isActive = item.id === state.activeMaterialId;
+            const strokePageCount = item.strokes
+              ? Object.values(item.strokes).filter((arr) => arr && arr.length > 0).length
+              : 0;
+
+            let iconHtml = '<i class="fa-solid fa-chalkboard text-teal-600"></i>';
+            let badgeText = '空白白板';
+            if (item.fileType === 'application/pdf') {
+              iconHtml = '<i class="fa-solid fa-file-pdf text-rose-500"></i>';
+              badgeText = 'PDF 文件';
+            } else if (item.fileType && item.fileType.startsWith('image/')) {
+              iconHtml = '<i class="fa-solid fa-file-image text-cyan-600"></i>';
+              badgeText = '圖片教材';
+            }
+
+            const card = document.createElement('div');
+            card.className = `group relative rounded-xl p-2.5 border transition cursor-pointer flex items-center justify-between gap-2 ${
+              isActive
+                ? 'bg-teal-50/95 border-teal-400 shadow-xs'
+                : 'bg-white hover:bg-teal-50/50 border-slate-200/70'
+            }`;
+
+            card.innerHTML = `
+              <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                <div class="w-8 h-8 rounded-lg ${isActive ? 'bg-white shadow-2xs' : 'bg-teal-50/70'} flex items-center justify-center shrink-0">
+                  ${iconHtml}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-bold ${isActive ? 'text-teal-900' : 'text-slate-700'} truncate" title="${escapeHtml(item.name)}">
+                    ${escapeHtml(item.name)}
+                  </div>
+                  <div class="flex items-center gap-1.5 mt-0.5 text-[10px] text-slate-400">
+                    <span>${badgeText}</span>
+                    ${strokePageCount > 0 ? `<span class="text-teal-600 font-semibold">• ${strokePageCount} 頁筆記</span>` : ''}
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button data-action="rename" class="w-7 h-7 rounded-lg hover:bg-teal-100 text-slate-400 hover:text-teal-700 flex items-center justify-center transition" title="重新命名">
+                  <i class="fa-solid fa-pen text-[11px]"></i>
+                </button>
+                <button data-action="delete" class="w-7 h-7 rounded-lg hover:bg-red-100 text-slate-400 hover:text-red-600 flex items-center justify-center transition" title="刪除教材">
+                  <i class="fa-solid fa-trash-can text-[11px]"></i>
+                </button>
+              </div>
+            `;
+
+            // 點擊項目切換教材
+            card.addEventListener('click', (e) => {
+              const btn = e.target.closest('button');
+              if (btn) {
+                e.stopPropagation();
+                const action = btn.dataset.action;
+                if (action === 'rename') {
+                  openRenameDialog(item);
+                } else if (action === 'delete') {
+                  openConfirmDialog(
+                    '刪除此份教材？',
+                    `確定要從本機資料庫刪除「${item.name}」及其所有上課筆跡嗎？`,
+                    async () => {
+                      await dbDeleteMaterial(item.id);
+                      if (state.activeMaterialId === item.id) {
+                        state.activeMaterialId = null;
+                        const remaining = await dbGetAllMaterials();
+                        if (remaining.length > 0) {
+                          await loadMaterialFromDB(remaining[0].id);
+                        } else {
+                          await createAndLoadBlankBoard();
+                        }
+                      } else {
+                        await refreshSidebarList();
+                      }
+                      showToast('已刪除教材');
+                    }
+                  );
+                }
+                return;
+              }
+              loadMaterialFromDB(item.id);
+            });
+
+            materialListEl.appendChild(card);
+          });
+        } catch (err) {
+          console.error('讀取教材列表失敗:', err);
+        }
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      // 重新命名對話框控制
+      function openRenameDialog(item) {
+        renamingMaterialId = item.id;
+        renameInput.value = item.name;
+        renameModal.classList.remove('hidden');
+        renameModal.classList.add('flex');
+        setTimeout(() => renameInput.focus(), 50);
+      }
+
+      renameCancel.addEventListener('click', () => {
+        renameModal.classList.add('hidden');
+        renameModal.classList.remove('flex');
+        renamingMaterialId = null;
+      });
+
+      async function confirmRename() {
+        const newName = renameInput.value.trim();
+        if (!newName || !renamingMaterialId) return;
+        const record = await dbGetMaterial(renamingMaterialId);
+        if (record) {
+          record.name = newName;
+          record.updatedAt = Date.now();
+          await dbPutMaterial(record);
+          await refreshSidebarList();
+          showToast('已更新教材名稱');
+        }
+        renameModal.classList.add('hidden');
+        renameModal.classList.remove('flex');
+        renamingMaterialId = null;
+      }
+
+      renameOk.addEventListener('click', confirmRename);
+      renameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') confirmRename();
+      });
+
+      /**
+       * 從 IndexedDB 載入指定教材與其歷史筆跡
+       */
+      async function loadMaterialFromDB(id) {
+        const record = await dbGetMaterial(id);
+        if (!record) return;
+
+        state.activeMaterialId = record.id;
+        state.pdfDoc = null;
+        state.currentPage = 1;
+        state.totalPages = 1;
+        state.pageStrokes = record.strokes ? JSON.parse(JSON.stringify(record.strokes)) : { 1: [] };
+        state.pageRedMasks = record.redMasks ? JSON.parse(JSON.stringify(record.redMasks)) : {};
+
+        if (record.fileType === 'application/pdf' && record.fileData) {
+          try {
+            const loadingTask = pdfjsLib.getDocument({ data: record.fileData.slice(0) });
+            state.pdfDoc = await loadingTask.promise;
+            state.totalPages = state.pdfDoc.numPages;
+
+            if (state.totalPages > 1) {
+              pdfControls.classList.remove('hidden');
+              pdfControls.classList.add('flex');
+            } else {
+              pdfControls.classList.add('hidden');
+              pdfControls.classList.remove('flex');
+            }
+
+            await renderPDFPage(1, true);
+            fitToScreen();
+          } catch (err) {
+            console.error(err);
+            showToast('PDF 解析失敗');
+          }
+        } else if (record.fileType && record.fileType.startsWith('image/') && record.fileData) {
+          pdfControls.classList.add('hidden');
+          pdfControls.classList.remove('flex');
+
+          const blob = new Blob([record.fileData], { type: record.fileType });
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 1800;
+            let w = img.width;
+            let h = img.height;
+            if (w > maxDim || h > maxDim) {
+              const ratio = Math.min(maxDim / w, maxDim / h);
+              w *= ratio;
+              h *= ratio;
+            }
+            setupCanvases(w, h);
+            docCtx.fillStyle = '#ffffff';
+            docCtx.fillRect(0, 0, state.logicalWidth, state.logicalHeight);
+            docCtx.drawImage(img, 0, 0, state.logicalWidth, state.logicalHeight);
+            URL.revokeObjectURL(url);
+
+            if (!state.pageStrokes[1]) state.pageStrokes[1] = [];
+            redrawAnnotations();
+            // 若為初次載入且尚未偵測過紅字，自動執行偵測
+            if (!state.pageRedMasks[1]) {
+              detectRedTextAndCreateMasks(1, true);
+            } else {
+              renderRedMasks();
+            }
+            fitToScreen();
+          };
+          img.src = url;
+        } else {
+          // 空白白板教材
+          pdfControls.classList.add('hidden');
+          pdfControls.classList.remove('flex');
+          renderBlankCanvasOnly();
+          if (!state.pageStrokes[1]) state.pageStrokes[1] = [];
+          if (!state.pageRedMasks[1]) state.pageRedMasks[1] = [];
+          redrawAnnotations();
+          renderRedMasks();
+          fitToScreen();
+        }
+
+        await refreshSidebarList();
+        showToast(`已載入教材：${record.name}`);
+      }
+
+      /**
+       * 建立並載入新的空白教學白板並存入資料庫
+       */
+      async function createAndLoadBlankBoard() {
+        const id = 'mat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        const nowStr = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
+        const record = {
+          id,
+          name: `課堂白板筆記 (${nowStr})`,
+          fileType: 'blank',
+          fileData: null,
+          strokes: { 1: [] },
+          updatedAt: Date.now()
+        };
+        await dbPutMaterial(record);
+        await loadMaterialFromDB(id);
+      }
+
+      newBlankBtn.addEventListener('click', createAndLoadBlankBoard);
+
+      /**
+       * 初始化畫布尺寸與高解析度 DPR 縮放
+       */
+      function setupCanvases(width, height) {
+        state.logicalWidth = Math.round(width);
+        state.logicalHeight = Math.round(height);
+        state.dpr = Math.min(window.devicePixelRatio || 1, 3);
+
+        boardStage.style.width = `${state.logicalWidth}px`;
+        boardStage.style.height = `${state.logicalHeight}px`;
+
+        docCanvas.width = state.logicalWidth * state.dpr;
+        docCanvas.height = state.logicalHeight * state.dpr;
+        docCanvas.style.width = `${state.logicalWidth}px`;
+        docCanvas.style.height = `${state.logicalHeight}px`;
+        docCtx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+
+        drawCanvas.width = state.logicalWidth * state.dpr;
+        drawCanvas.height = state.logicalHeight * state.dpr;
+        drawCanvas.style.width = `${state.logicalWidth}px`;
+        drawCanvas.style.height = `${state.logicalHeight}px`;
+        drawCtx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+      }
+
+      function resizeOverlayCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        overlayCanvas.width = window.innerWidth * dpr;
+        overlayCanvas.height = window.innerHeight * dpr;
+        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function renderBlankCanvasOnly() {
+        const w = Math.min(1120, window.innerWidth * 0.92);
+        const h = Math.min(680, window.innerHeight * 0.82);
+        setupCanvases(w, h);
+
+        docCtx.fillStyle = '#ffffff';
+        docCtx.fillRect(0, 0, state.logicalWidth, state.logicalHeight);
+
+        docCtx.strokeStyle = '#f1f5f9';
+        docCtx.lineWidth = 1;
+        const step = 36;
+        for (let y = step; y < state.logicalHeight; y += step) {
+          docCtx.beginPath();
+          docCtx.moveTo(0, y);
+          docCtx.lineTo(state.logicalWidth, y);
+          docCtx.stroke();
+        }
+      }
+
+      function fitToScreen() {
+        // 預留右側懸浮工具列的空間
+        const marginW = (window.innerWidth - 96) * 0.94;
+        const marginH = window.innerHeight * 0.9;
+        const scaleX = marginW / state.logicalWidth;
+        const scaleY = marginH / state.logicalHeight;
+        state.scale = Math.max(0.3, Math.min(1, Math.min(scaleX, scaleY)));
+        state.panX = -32;
+        state.panY = 0;
+        updateStageTransform();
+      }
+
+      function updateStageTransform() {
+        boardStage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.scale})`;
+        zoomLevelText.textContent = `${Math.round(state.scale * 100)}%`;
+      }
+
+      function setMode(newMode) {
+        state.mode = newMode;
+        setAuxTool('none');
+
+        if (newMode === 'doc') {
+          modeDocBtn.className = 'w-full py-1.5 px-1 rounded-lg text-[11px] font-semibold transition flex flex-col items-center justify-center gap-0.5 bg-teal-600 text-white shadow-sm';
+          modeBoardBtn.className = 'w-full py-1.5 px-1 rounded-lg text-[11px] font-semibold transition flex flex-col items-center justify-center gap-0.5 text-teal-800 hover:bg-white/80';
+          drawCanvas.style.pointerEvents = 'none';
+          viewport.classList.remove('whiteboard-active');
+          showToast('已切換至「文件模式」：可拖曳平移與縮放畫面');
+        } else {
+          modeBoardBtn.className = 'w-full py-1.5 px-1 rounded-lg text-[11px] font-semibold transition flex flex-col items-center justify-center gap-0.5 bg-teal-600 text-white shadow-sm';
+          modeDocBtn.className = 'w-full py-1.5 px-1 rounded-lg text-[11px] font-semibold transition flex flex-col items-center justify-center gap-0.5 text-teal-800 hover:bg-white/80';
+          drawCanvas.style.pointerEvents = 'auto';
+          viewport.classList.add('whiteboard-active');
+          showToast('已切換至「白板模式」：畫面已鎖定，可直接書寫批註');
+        }
+      }
+
+      function setAuxTool(toolName) {
+        if (state.auxTool === toolName) {
+          state.auxTool = 'none';
+        } else {
+          state.auxTool = toolName;
+        }
+
+        laserBtn.classList.remove('bg-rose-500', 'text-white', 'ring-2', 'ring-rose-300');
+        laserBtn.classList.add('bg-slate-100', 'text-slate-700');
+        spotlightBtn.classList.remove('bg-amber-500', 'text-white', 'ring-2', 'ring-amber-300');
+        spotlightBtn.classList.add('bg-slate-100', 'text-slate-700');
+        viewport.classList.remove('laser-active', 'spotlight-active');
+
+        if (state.auxTool === 'laser') {
+          laserBtn.classList.remove('bg-slate-100', 'text-slate-700');
+          laserBtn.classList.add('bg-rose-500', 'text-white', 'ring-2', 'ring-rose-300');
+          viewport.classList.add('laser-active');
+          drawCanvas.style.pointerEvents = 'none';
+          showToast('雷射筆已開啟：移動游標或手指進行重點指引');
+        } else if (state.auxTool === 'spotlight') {
+          spotlightBtn.classList.remove('bg-slate-100', 'text-slate-700');
+          spotlightBtn.classList.add('bg-amber-500', 'text-white', 'ring-2', 'ring-amber-300');
+          viewport.classList.add('spotlight-active');
+          drawCanvas.style.pointerEvents = 'none';
+          showToast('聚光燈已開啟：移動游標或手指聚焦重點區域');
+        } else {
+          drawCanvas.style.pointerEvents = state.mode === 'board' ? 'auto' : 'none';
+        }
+      }
+
+      /**
+       * ========================================================================
+       * 批次匯入檔案並自動儲存至 IndexedDB (支援多個 PDF 與圖片)
+       * ========================================================================
+       */
+      fileInput.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+
+        showToast(`正在匯入 ${files.length} 個檔案至本機資料庫...`);
+        let lastImportedId = null;
+
+        for (const file of files) {
+          if (file.type !== 'application/pdf' && !file.type.startsWith('image/')) {
+            continue;
+          }
+          try {
+            const arrayBuffer = await file.arrayBuffer();
+            const id = 'mat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            const record = {
+              id,
+              name: file.name,
+              fileType: file.type,
+              fileData: arrayBuffer,
+              strokes: { 1: [] },
+              updatedAt: Date.now()
+            };
+            await dbPutMaterial(record);
+            lastImportedId = id;
+          } catch (err) {
+            console.error('儲存檔案至 IndexedDB 失敗:', file.name, err);
+          }
+        }
+
+        fileInput.value = '';
+        await refreshSidebarList();
+
+        if (lastImportedId) {
+          await loadMaterialFromDB(lastImportedId);
+          showToast(`成功批次匯入並儲存 ${files.length} 份教材！`);
+        }
+      });
+
+      function updatePageControls() {
+        pageIndicator.textContent = `${state.currentPage}/${state.totalPages}`;
+        prevPageBtn.disabled = state.currentPage <= 1;
+        nextPageBtn.disabled = state.currentPage >= state.totalPages;
+      }
+
+      prevPageBtn.addEventListener('click', () => {
+        if (state.currentPage > 1) {
+          renderPDFPage(state.currentPage - 1);
+        }
+      });
+
+      nextPageBtn.addEventListener('click', () => {
+        if (state.currentPage < state.totalPages) {
+          renderPDFPage(state.currentPage + 1);
+        }
+      });
+
+      /**
+       * ========================================================================
+       * 紅體字答案自動偵測與「點按即移除方塊」互動模組
+       * ========================================================================
+       */
+      function detectRedTextAndCreateMasks(pageNum = state.currentPage, isAutoOnUpload = false) {
+        const w = state.logicalWidth;
+        const h = state.logicalHeight;
+        if (w <= 0 || h <= 0) return;
+
+        // 建立離屏縮樣畫布以快速分析底圖像素顏色
+        const sampleScale = 0.75;
+        const sw = Math.max(1, Math.floor(w * sampleScale));
+        const sh = Math.max(1, Math.floor(h * sampleScale));
+        const offCanvas = document.createElement('canvas');
+        offCanvas.width = sw;
+        offCanvas.height = sh;
+        const offCtx = offCanvas.getContext('2d');
+        offCtx.drawImage(docCanvas, 0, 0, sw, sh);
+
+        const imgData = offCtx.getImageData(0, 0, sw, sh).data;
+
+        // 使用更細小的網格進行紅色像素偵測，讓邊界緊貼紅字本身
+        const cellSize = 2; // 對應原始畫布約 2.6px
+        const cols = Math.ceil(sw / cellSize);
+        const rows = Math.ceil(sh / cellSize);
+        const grid = new Uint8Array(cols * rows);
+
+        let hasAnyRed = false;
+        for (let gy = 0; gy < rows; gy++) {
+          for (let gx = 0; gx < cols; gx++) {
+            let redHits = 0;
+            const startY = gy * cellSize;
+            const startX = gx * cellSize;
+            const endY = Math.min(sh, startY + cellSize);
+            const endX = Math.min(sw, startX + cellSize);
+
+            for (let y = startY; y < endY; y++) {
+              for (let x = startX; x < endX; x++) {
+                const idx = (y * sw + x) * 4;
+                const r = imgData[idx];
+                const g = imgData[idx + 1];
+                const b = imgData[idx + 2];
+                const a = imgData[idx + 3];
+                // 判斷是否為明顯紅色字體 (R 遠高於 G 與 B)
+                if (a > 120 && r > 145 && r - g > 55 && r - b > 55 && g < 150 && b < 150) {
+                  redHits++;
+                }
+              }
+            }
+            if (redHits >= 1) {
+              grid[gy * cols + gx] = 1;
+              hasAnyRed = true;
+            }
+          }
+        }
+
+        if (!hasAnyRed) {
+          state.pageRedMasks[pageNum] = [];
+          renderRedMasks();
+          if (!isAutoOnUpload) {
+            showToast('本頁未偵測到明顯的紅體字答案');
+          }
+          return;
+        }
+
+        // 僅在字元內部做適度水平連結，避免把不同格子的紅字或上下行黏成一大塊
+        const dilated = new Uint8Array(cols * rows);
+        const mergeGapX = 2; // 水平合併字元間距
+        const mergeGapY = 0; // 垂直不額外擴張，避免上下膨脹過大
+        for (let y = 0; y < rows; y++) {
+          for (let x = 0; x < cols; x++) {
+            if (grid[y * cols + x] === 1) {
+              for (let dy = -mergeGapY; dy <= mergeGapY; dy++) {
+                for (let dx = -mergeGapX; dx <= mergeGapX; dx++) {
+                  const nx = x + dx;
+                  const ny = y + dy;
+                  if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+                    dilated[ny * cols + nx] = 1;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // BFS 連通區域標記，計算每個紅字區塊的邊界框
+        const visited = new Uint8Array(cols * rows);
+        const masks = [];
+        const pad = 1.5; // 僅保留極小留白，剛剛好完整蓋住紅字
+
+        for (let y = 0; y < rows; y++) {
+          for (let x = 0; x < cols; x++) {
+            const idx = y * cols + x;
+            if (dilated[idx] === 1 && !visited[idx]) {
+              let minX = x, maxX = x, minY = y, maxY = y;
+              const queue = [[x, y]];
+              visited[idx] = 1;
+
+              while (queue.length > 0) {
+                const [cx, cy] = queue.shift();
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+
+                const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+                for (const [dx, dy] of dirs) {
+                  const nx = cx + dx;
+                  const ny = cy + dy;
+                  if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
+                    const nIdx = ny * cols + nx;
+                    if (dilated[nIdx] === 1 && !visited[nIdx]) {
+                      visited[nIdx] = 1;
+                      queue.push([nx, ny]);
+                    }
+                  }
+                }
+              }
+
+              // 還原回邏輯畫布座標
+              const boxX = Math.max(0, (minX * cellSize) / sampleScale - pad);
+              const boxY = Math.max(0, (minY * cellSize) / sampleScale - pad);
+              const boxW = Math.min(w - boxX, ((maxX - minX + 1) * cellSize) / sampleScale + pad * 2);
+              const boxH = Math.min(h - boxY, ((maxY - minY + 1) * cellSize) / sampleScale + pad * 2);
+
+              // 過濾掉極小雜訊點，並排除整頁大型紅色背景框
+              if (boxW >= 8 && boxH >= 8 && boxW < w * 0.85 && boxH < h * 0.5) {
+                masks.push({
+                  id: 'mask_' + Date.now() + '_' + masks.length,
+                  x: Math.round(boxX),
+                  y: Math.round(boxY),
+                  w: Math.round(boxW),
+                  h: Math.round(boxH),
+                  revealed: false
+                });
+              }
+            }
+          }
+        }
+
+        state.pageRedMasks[pageNum] = masks;
+        renderRedMasks();
+        scheduleAutoSaveStrokes();
+
+        if (masks.length > 0) {
+          showToast(`已偵測到 ${masks.length} 處紅字答案，點擊方塊即可揭曉！`);
+        } else if (!isAutoOnUpload) {
+          showToast('本頁未偵測到需要遮罩的紅體字答案');
+        }
+      }
+
+      /**
+       * 渲染當前頁面的紅字答案遮罩方塊（點擊即移除方塊）
+       */
+      function renderRedMasks() {
+        redMaskLayer.innerHTML = '';
+        const masks = state.pageRedMasks[state.currentPage] || [];
+
+        masks.forEach((mask) => {
+          if (mask.revealed) return;
+
+          const box = document.createElement('button');
+          box.type = 'button';
+          box.style.left = `${mask.x}px`;
+          box.style.top = `${mask.y}px`;
+          box.style.width = `${mask.w}px`;
+          box.style.height = `${mask.h}px`;
+          box.title = '點按揭曉答案';
+
+          // 藍綠色系教學遮罩方塊樣式（允許在文件模式與白板模式直接點按揭曉）
+          box.className = 'pointer-events-auto absolute bg-teal-600 hover:bg-teal-500 active:scale-95 text-white rounded-md shadow-sm border border-teal-700/80 flex items-center justify-center transition-all duration-150 cursor-pointer select-none';
+          if (mask.w >= 34 && mask.h >= 18) {
+            box.innerHTML = '<span class="text-[11px] font-bold tracking-wider opacity-90 pointer-events-none">？</span>';
+          }
+
+          // 攔截 pointerdown 避免觸發畫面拖曳或畫筆書寫，點擊後立刻移除方塊
+          box.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+          });
+
+          box.addEventListener('click', (e) => {
+            e.stopPropagation();
+            mask.revealed = true;
+            box.remove();
+            scheduleAutoSaveStrokes();
+          });
+
+          redMaskLayer.appendChild(box);
+        });
+      }
+
+      detectRedBtn.addEventListener('click', () => {
+        detectRedTextAndCreateMasks(state.currentPage, false);
+      });
+
+      resetMasksBtn.addEventListener('click', () => {
+        const masks = state.pageRedMasks[state.currentPage];
+        if (!masks || masks.length === 0) {
+          detectRedTextAndCreateMasks(state.currentPage, false);
+          return;
+        }
+        masks.forEach((m) => { m.revealed = false; });
+        renderRedMasks();
+        scheduleAutoSaveStrokes();
+        showToast('已重新蓋回本頁所有答案方塊');
+      });
+
+      /**
+       * 渲染指定頁碼的 PDF 頁面
+       */
+      async function renderPDFPage(pageNum, isInitialLoad = false) {
+        if (!state.pdfDoc) return;
+        state.currentPage = pageNum;
+        updatePageControls();
+
+        const page = await state.pdfDoc.getPage(pageNum);
+        const unscaledViewport = page.getViewport({ scale: 1 });
+        const targetWidth = Math.min(1280, Math.max(960, window.innerWidth * 0.85));
+        const renderScale = targetWidth / unscaledViewport.width;
+        const viewportScaled = page.getViewport({ scale: renderScale });
+
+        setupCanvases(viewportScaled.width, viewportScaled.height);
+
+        docCtx.fillStyle = '#ffffff';
+        docCtx.fillRect(0, 0, state.logicalWidth, state.logicalHeight);
+
+        await page.render({
+          canvasContext: docCtx,
+          viewport: viewportScaled
+        }).promise;
+
+        if (!state.pageStrokes[pageNum]) {
+          state.pageStrokes[pageNum] = [];
+        }
+        redrawAnnotations();
+
+        // 若該頁尚未偵測過紅字，自動執行偵測並建立可點按移除方塊；否則還原既有遮罩狀態
+        if (!state.pageRedMasks[pageNum]) {
+          detectRedTextAndCreateMasks(pageNum, true);
+        } else {
+          renderRedMasks();
+        }
+      }
+
+      /**
+       * ========================================================================
+       * 將目前教材與所有頁面的手寫筆跡合併匯出為 PDF 檔案 (使用 jsPDF)
+       * ========================================================================
+       */
+      async function exportCurrentMaterialToPDF() {
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+          showToast('PDF 匯出模組尚未載入完成，請稍後再試');
+          return;
+        }
+
+        try {
+          showToast('正在產生包含所有頁面與筆跡的 PDF 檔案...');
+          const { jsPDF } = window.jspdf;
+          let pdfInstance = null;
+
+          // 取得目前教材名稱作為檔名
+          let baseName = '教學電子白板筆記';
+          if (state.activeMaterialId) {
+            const record = await dbGetMaterial(state.activeMaterialId);
+            if (record && record.name) {
+              baseName = record.name.replace(/\.[^/.]+$/, '');
+            }
+          }
+
+          // 輔助函式：將單頁底圖、未揭曉紅字遮罩與手寫筆跡合併為離屏畫布
+          const composePageCanvas = (bgCanvas, pageNum, width, height) => {
+            const merged = document.createElement('canvas');
+            merged.width = width;
+            merged.height = height;
+            const mCtx = merged.getContext('2d');
+
+            // 1. 繪製底層文件或白板背景
+            mCtx.fillStyle = '#ffffff';
+            mCtx.fillRect(0, 0, width, height);
+            mCtx.drawImage(bgCanvas, 0, 0, width, height);
+
+            // 2. 繪製尚未揭曉的紅字答案遮罩方塊
+            const masks = state.pageRedMasks[pageNum] || [];
+            masks.forEach((mask) => {
+              if (!mask.revealed) {
+                mCtx.save();
+                mCtx.fillStyle = '#0d9488';
+                mCtx.strokeStyle = '#0f766e';
+                mCtx.lineWidth = 1.5;
+                mCtx.beginPath();
+                if (mCtx.roundRect) {
+                  mCtx.roundRect(mask.x, mask.y, mask.w, mask.h, 6);
+                } else {
+                  mCtx.rect(mask.x, mask.y, mask.w, mask.h);
+                }
+                mCtx.fill();
+                mCtx.stroke();
+                mCtx.restore();
+              }
+            });
+
+            // 3. 繪製該頁手寫筆跡
+            const strokes = state.pageStrokes[pageNum] || [];
+            for (const stroke of strokes) {
+              drawSingleStroke(mCtx, stroke);
+            }
+
+            return merged;
+          };
+
+          if (state.pdfDoc && state.totalPages >= 1) {
+            // 多頁 PDF 教材：逐頁渲染並合併該頁筆跡
+            for (let p = 1; p <= state.totalPages; p++) {
+              const page = await state.pdfDoc.getPage(p);
+              const unscaledViewport = page.getViewport({ scale: 1 });
+              const targetWidth = Math.min(1280, Math.max(960, window.innerWidth * 0.85));
+              const renderScale = targetWidth / unscaledViewport.width;
+              const viewportScaled = page.getViewport({ scale: renderScale });
+
+              const w = Math.round(viewportScaled.width);
+              const h = Math.round(viewportScaled.height);
+
+              const tempDocCanvas = document.createElement('canvas');
+              tempDocCanvas.width = w;
+              tempDocCanvas.height = h;
+              const tempDocCtx = tempDocCanvas.getContext('2d');
+              tempDocCtx.fillStyle = '#ffffff';
+              tempDocCtx.fillRect(0, 0, w, h);
+
+              await page.render({
+                canvasContext: tempDocCtx,
+                viewport: viewportScaled
+              }).promise;
+
+              const mergedCanvas = composePageCanvas(tempDocCanvas, p, w, h);
+              const imgData = mergedCanvas.toDataURL('image/jpeg', 0.92);
+              const orientation = w >= h ? 'l' : 'p';
+
+              if (!pdfInstance) {
+                pdfInstance = new jsPDF({
+                  orientation,
+                  unit: 'px',
+                  format: [w, h]
+                });
+              } else {
+                pdfInstance.addPage([w, h], orientation);
+              }
+
+              pdfInstance.addImage(imgData, 'JPEG', 0, 0, w, h);
+            }
+          } else {
+            // 單頁圖片或空白教學白板
+            const w = state.logicalWidth;
+            const h = state.logicalHeight;
+            const mergedCanvas = composePageCanvas(docCanvas, state.currentPage, w, h);
+            const imgData = mergedCanvas.toDataURL('image/jpeg', 0.92);
+            const orientation = w >= h ? 'l' : 'p';
+
+            pdfInstance = new jsPDF({
+              orientation,
+              unit: 'px',
+              format: [w, h]
+            });
+            pdfInstance.addImage(imgData, 'JPEG', 0, 0, w, h);
+          }
+
+          const timestamp = new Date().toISOString().slice(0, 10);
+          pdfInstance.save(`${baseName}_課堂筆記_${timestamp}.pdf`);
+          showToast('已成功下載完整教材與筆跡 PDF 檔！');
+        } catch (err) {
+          console.error('匯出 PDF 失敗:', err);
+          showToast('匯出 PDF 時發生錯誤，請稍後再試');
+        }
+      }
+
+      exportPdfBtn.addEventListener('click', exportCurrentMaterialToPDF);
+      sidebarExportPdfBtn.addEventListener('click', exportCurrentMaterialToPDF);
+
+      /**
+       * ========================================================================
+       * 白板繪圖引擎 (支援 Pointer Events、高解析度 DPR 與自動存檔)
+       * ========================================================================
+       */
+      function getCanvasPoint(e) {
+        const rect = drawCanvas.getBoundingClientRect();
+        const x = ((e.clientX - rect.left) / rect.width) * state.logicalWidth;
+        const y = ((e.clientY - rect.top) / rect.height) * state.logicalHeight;
+        const pressure = (e.pointerType === 'pen' && e.pressure > 0) ? e.pressure : 0.5;
+        return { x, y, pressure };
+      }
+
+      function drawSingleStroke(ctx, stroke) {
+        if (!stroke || stroke.points.length === 0) return;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        if (stroke.tool === 'eraser') {
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.strokeStyle = 'rgba(0,0,0,1)';
+          ctx.lineWidth = stroke.size * 2.2;
+        } else if (stroke.tool === 'highlighter') {
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = 0.35;
+          ctx.strokeStyle = stroke.color;
+          ctx.lineWidth = stroke.size * 3.2;
+        } else {
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = 1.0;
+          ctx.strokeStyle = stroke.color;
+          ctx.lineWidth = stroke.size;
+        }
+
+        const pts = stroke.points;
+        ctx.beginPath();
+        if (pts.length === 1) {
+          ctx.arc(pts[0].x, pts[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+          ctx.fillStyle = stroke.tool === 'eraser' ? 'rgba(0,0,0,1)' : stroke.color;
+          ctx.fill();
+        } else {
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length - 1; i++) {
+            const midX = (pts[i].x + pts[i + 1].x) / 2;
+            const midY = (pts[i].y + pts[i + 1].y) / 2;
+            ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+          }
+          const last = pts[pts.length - 1];
+          ctx.lineTo(last.x, last.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      function redrawAnnotations() {
+        drawCtx.clearRect(0, 0, state.logicalWidth, state.logicalHeight);
+        const strokes = state.pageStrokes[state.currentPage] || [];
+        for (const stroke of strokes) {
+          drawSingleStroke(drawCtx, stroke);
+        }
+        undoBtn.disabled = strokes.length === 0;
+      }
+
+      drawCanvas.addEventListener('pointerdown', (e) => {
+        if (state.mode !== 'board' || state.auxTool !== 'none') return;
+        e.preventDefault();
+        drawCanvas.setPointerCapture(e.pointerId);
+
+        state.isDrawing = true;
+        const pt = getCanvasPoint(e);
+        state.currentStroke = {
+          tool: state.tool,
+          color: state.color,
+          size: state.size,
+          points: [pt]
+        };
+
+        if (!state.pageStrokes[state.currentPage]) {
+          state.pageStrokes[state.currentPage] = [];
+        }
+        state.pageStrokes[state.currentPage].push(state.currentStroke);
+        redrawAnnotations();
+      });
+
+      drawCanvas.addEventListener('pointermove', (e) => {
+        if (!state.isDrawing || !state.currentStroke) return;
+        e.preventDefault();
+
+        const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+        for (const ev of events) {
+          state.currentStroke.points.push(getCanvasPoint(ev));
+        }
+        redrawAnnotations();
+      });
+
+      function endStroke(e) {
+        if (!state.isDrawing) return;
+        state.isDrawing = false;
+        state.currentStroke = null;
+        if (e && e.pointerId !== undefined) {
+          try { drawCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+        redrawAnnotations();
+        // 每次落筆完成自動寫入 IndexedDB
+        scheduleAutoSaveStrokes();
+      }
+
+      drawCanvas.addEventListener('pointerup', endStroke);
+      drawCanvas.addEventListener('pointercancel', endStroke);
+
+      /**
+       * ========================================================================
+       * 文件模式平移/縮放 與 教學輔助工具 (雷射筆/聚光燈) 互動邏輯
+       * ========================================================================
+       */
+      viewport.addEventListener('pointerdown', (e) => {
+        state.pointerPos = { x: e.clientX, y: e.clientY, active: true };
+        if (state.auxTool === 'laser') {
+          state.laserTrail.push({ x: e.clientX, y: e.clientY, time: performance.now() });
+          return;
+        }
+        if (state.auxTool === 'spotlight') return;
+
+        if (state.mode === 'doc') {
+          state.isPanning = true;
+          state.panStartX = e.clientX - state.panX;
+          state.panStartY = e.clientY - state.panY;
+          viewport.classList.add('grabbing');
+          viewport.setPointerCapture(e.pointerId);
+        }
+      });
+
+      viewport.addEventListener('pointermove', (e) => {
+        state.pointerPos = { x: e.clientX, y: e.clientY, active: true };
+
+        if (state.auxTool === 'laser') {
+          state.laserTrail.push({ x: e.clientX, y: e.clientY, time: performance.now() });
+          return;
+        }
+
+        if (state.mode === 'doc' && state.isPanning) {
+          state.panX = e.clientX - state.panStartX;
+          state.panY = e.clientY - state.panStartY;
+          updateStageTransform();
+        }
+      });
+
+      viewport.addEventListener('pointerup', (e) => {
+        if (state.isPanning) {
+          state.isPanning = false;
+          viewport.classList.remove('grabbing');
+          try { viewport.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+      });
+
+      viewport.addEventListener('wheel', (e) => {
+        if (state.mode !== 'doc') return;
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) {
+          const delta = e.deltaY < 0 ? 0.1 : -0.1;
+          changeZoom(delta);
+        } else {
+          state.panX -= e.deltaX;
+          state.panY -= e.deltaY;
+          updateStageTransform();
+        }
+      }, { passive: false });
+
+      function changeZoom(delta) {
+        state.scale = Math.max(0.25, Math.min(3.5, +(state.scale + delta).toFixed(2)));
+        updateStageTransform();
+      }
+
+      zoomInBtn.addEventListener('click', () => changeZoom(0.15));
+      zoomOutBtn.addEventListener('click', () => changeZoom(-0.15));
+      zoomResetBtn.addEventListener('click', () => fitToScreen());
+
+      /**
+       * ========================================================================
+       * 工具列與側邊欄控制項事件綁定
+       * ========================================================================
+       */
+      toggleSidebarBtn.addEventListener('click', () => {
+        librarySidebar.classList.toggle('closed');
+      });
+
+      closeSidebarBtn.addEventListener('click', () => {
+        librarySidebar.classList.add('closed');
+      });
+
+      modeDocBtn.addEventListener('click', () => setMode('doc'));
+      modeBoardBtn.addEventListener('click', () => setMode('board'));
+
+      toolBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.mode !== 'board') {
+            setMode('board');
+          } else {
+            setAuxTool('none');
+          }
+
+          toolBtns.forEach((b) => b.classList.remove('ring-2', 'ring-offset-1', 'ring-teal-500'));
+          btn.classList.add('ring-2', 'ring-offset-1', 'ring-teal-500');
+
+          state.tool = btn.dataset.tool;
+          if (btn.dataset.color) {
+            state.color = btn.dataset.color;
+            sizeDot.style.backgroundColor = state.color;
+          } else {
+            sizeDot.style.backgroundColor = '#94a3b8';
+          }
+        });
+      });
+
+      brushSizeInput.addEventListener('input', (e) => {
+        state.size = parseInt(e.target.value, 10);
+        const visualSize = Math.max(4, Math.min(18, state.size * 0.7));
+        sizeDot.style.width = `${visualSize}px`;
+        sizeDot.style.height = `${visualSize}px`;
+      });
+
+      laserBtn.addEventListener('click', () => setAuxTool('laser'));
+      spotlightBtn.addEventListener('click', () => setAuxTool('spotlight'));
+
+      // 上一步 (Undo) 並同步儲存
+      undoBtn.addEventListener('click', () => {
+        const strokes = state.pageStrokes[state.currentPage];
+        if (strokes && strokes.length > 0) {
+          strokes.pop();
+          redrawAnnotations();
+          scheduleAutoSaveStrokes();
+          showToast('已復原上一筆跡');
+        }
+      });
+
+      // 清除當前頁面筆跡並同步儲存
+      clearBtn.addEventListener('click', () => {
+        const strokes = state.pageStrokes[state.currentPage];
+        if (!strokes || strokes.length === 0) {
+          showToast('目前頁面沒有可清除的筆跡');
+          return;
+        }
+        openConfirmDialog(
+          '清除當前頁面筆跡？',
+          '此操作將會清空目前頁面的所有手寫批註與螢光標記，且無法復原。',
+          () => {
+            state.pageStrokes[state.currentPage] = [];
+            redrawAnnotations();
+            scheduleAutoSaveStrokes();
+            showToast('已清除當前頁面所有筆跡');
+          }
+        );
+      });
+
+      collapseBtn.addEventListener('click', () => {
+        toolbarWrapper.classList.add('collapsed');
+        expandBtn.classList.remove('hidden');
+        expandBtn.classList.add('flex');
+      });
+
+      expandBtn.addEventListener('click', () => {
+        toolbarWrapper.classList.remove('collapsed');
+        expandBtn.classList.add('hidden');
+        expandBtn.classList.remove('flex');
+      });
+
+      /**
+       * ========================================================================
+       * 匯出當前畫面為圖片 (PNG)：合併文件圖層與畫筆圖層下載
+       * ========================================================================
+       */
+      exportBtn.addEventListener('click', () => {
+        try {
+          const exportCanvas = document.createElement('canvas');
+          exportCanvas.width = docCanvas.width;
+          exportCanvas.height = docCanvas.height;
+          const ctx = exportCanvas.getContext('2d');
+
+          ctx.drawImage(docCanvas, 0, 0);
+          ctx.drawImage(drawCanvas, 0, 0);
+
+          const dataUrl = exportCanvas.toDataURL('image/png');
+          const link = document.createElement('a');
+          const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+          link.download = `電子白板筆記_第${state.currentPage}頁_${timestamp}.png`;
+          link.href = dataUrl;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+
+          showToast(`已成功匯出第 ${state.currentPage} 頁筆記圖片 (PNG)`);
+        } catch (err) {
+          console.error(err);
+          showToast('匯出圖片時發生錯誤');
+        }
+      });
+
+      /**
+       * ========================================================================
+       * 教學輔助動畫迴圈 (雷射筆光暈軌跡 & 聚光燈遮罩)
+       * ========================================================================
+       */
+      function renderOverlayLoop() {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        overlayCtx.clearRect(0, 0, w, h);
+
+        if (state.auxTool === 'spotlight' && state.pointerPos.active) {
+          overlayCtx.save();
+          overlayCtx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+          overlayCtx.fillRect(0, 0, w, h);
+
+          const radius = Math.min(w, h) * 0.22;
+          const grad = overlayCtx.createRadialGradient(
+            state.pointerPos.x, state.pointerPos.y, radius * 0.65,
+            state.pointerPos.x, state.pointerPos.y, radius
+          );
+          grad.addColorStop(0, 'rgba(0,0,0,1)');
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+
+          overlayCtx.globalCompositeOperation = 'destination-out';
+          overlayCtx.fillStyle = grad;
+          overlayCtx.beginPath();
+          overlayCtx.arc(state.pointerPos.x, state.pointerPos.y, radius, 0, Math.PI * 2);
+          overlayCtx.fill();
+          overlayCtx.restore();
+        }
+
+        if (state.auxTool === 'laser') {
+          const now = performance.now();
+          state.laserTrail = state.laserTrail.filter((pt) => now - pt.time < 450);
+
+          if (state.laserTrail.length > 1) {
+            for (let i = 1; i < state.laserTrail.length; i++) {
+              const p1 = state.laserTrail[i - 1];
+              const p2 = state.laserTrail[i];
+              const age = (now - p2.time) / 450;
+              const alpha = Math.max(0, 1 - age);
+
+              overlayCtx.save();
+              overlayCtx.strokeStyle = `rgba(244, 63, 94, ${alpha * 0.85})`;
+              overlayCtx.lineWidth = 6 * alpha;
+              overlayCtx.lineCap = 'round';
+              overlayCtx.shadowColor = '#f43f5e';
+              overlayCtx.shadowBlur = 12;
+              overlayCtx.beginPath();
+              overlayCtx.moveTo(p1.x, p1.y);
+              overlayCtx.lineTo(p2.x, p2.y);
+              overlayCtx.stroke();
+              overlayCtx.restore();
+            }
+          }
+
+          if (state.pointerPos.active) {
+            overlayCtx.save();
+            overlayCtx.fillStyle = '#ffffff';
+            overlayCtx.shadowColor = '#f43f5e';
+            overlayCtx.shadowBlur = 16;
+            overlayCtx.beginPath();
+            overlayCtx.arc(state.pointerPos.x, state.pointerPos.y, 6, 0, Math.PI * 2);
+            overlayCtx.fill();
+            overlayCtx.restore();
+          }
+        }
+
+        requestAnimationFrame(renderOverlayLoop);
+      }
+
+      window.addEventListener('resize', () => {
+        resizeOverlayCanvas();
+      });
+
+      // 啟動初始化並載入 IndexedDB 中的教材
+      window.addEventListener('load', async () => {
+        resizeOverlayCanvas();
+        renderOverlayLoop();
+
+        try {
+          await openDB();
+          const materials = await dbGetAllMaterials();
+          if (materials.length > 0) {
+            await loadMaterialFromDB(materials[0].id);
+          } else {
+            await createAndLoadBlankBoard();
+          }
+        } catch (err) {
+          console.error('初始化資料庫失敗:', err);
+          renderBlankCanvasOnly();
+          fitToScreen();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
